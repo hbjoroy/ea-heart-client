@@ -454,6 +454,7 @@ async fn https_private_ca_requires_a_trusted_root_and_the_correct_endpoint_ident
     ));
 }
 
+#[cfg(feature = "rustls")]
 #[tokio::test]
 async fn mutual_tls_presents_the_client_certificate_instead_of_a_token() {
     use heart_client::v2::ClientIdentity;
