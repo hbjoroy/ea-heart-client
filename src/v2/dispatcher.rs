@@ -10,7 +10,7 @@ use tokio::{
     task::{JoinError, JoinSet},
     time::{sleep_until, timeout, timeout_at, Instant},
 };
-use tracing::{debug, warn};
+use tracing::{debug, error, warn};
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug)]
@@ -26,6 +26,10 @@ pub struct DispatchConfig {
     pub shutdown_grace: Duration,
     /// A handler can observe lease loss and finish cancellation within this period.
     pub lease_loss_grace: Duration,
+    /// How long a subscription Heart refuses (HTTP 401/403) waits before it
+    /// asks again. Heart reloads worker credentials every 30 seconds, so a
+    /// newly granted task type starts working without a worker restart.
+    pub access_denied_retry: Duration,
 }
 
 impl Default for DispatchConfig {
@@ -37,6 +41,7 @@ impl Default for DispatchConfig {
             command_retry_window: Duration::from_secs(30),
             shutdown_grace: Duration::from_secs(30),
             lease_loss_grace: Duration::from_millis(250),
+            access_denied_retry: Duration::from_secs(30),
         }
     }
 }
@@ -317,6 +322,19 @@ async fn poll_subscription(
                     Err(error) if error.should_retry() => {
                         next_poll = after(backoff.next(error.retry_after()));
                         warn!(%error, "Heart external job claim will be retried");
+                    }
+                    // Heart does not (yet) grant this task type, for example
+                    // while a new grant is being rolled out. Other
+                    // subscriptions keep working; this one asks again slowly.
+                    Err(error) if error.is_access_denied() => {
+                        next_poll = after(jitter(config.access_denied_retry));
+                        error!(
+                            %error,
+                            namespace = %subscription.scope.namespace,
+                            task_type = %subscription.scope.task_type,
+                            version = subscription.scope.contract_version,
+                            "Heart refused this worker subscription; retrying"
+                        );
                     }
                     Err(error) => {
                         let _ = failure.try_send(error);
