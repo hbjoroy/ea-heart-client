@@ -197,6 +197,18 @@ impl WorkerError {
         )
     }
 
+    /// Heart refused the credentials or the task type. This can be temporary
+    /// while a grant is rolled out, so a dispatcher keeps the subscription.
+    pub fn is_access_denied(&self) -> bool {
+        matches!(
+            self,
+            Self::Rejected {
+                status: 401 | 403,
+                ..
+            }
+        )
+    }
+
     pub fn retry_after(&self) -> Option<Duration> {
         match self {
             Self::Rejected { retry_after, .. } => *retry_after,

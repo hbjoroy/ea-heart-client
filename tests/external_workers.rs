@@ -5,13 +5,7 @@ use heart_client::v2::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{
-    collections::HashMap,
-    future::{pending, Future},
-    num::NonZeroUsize,
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::HashMap, future::Future, num::NonZeroUsize, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::TcpListener,
@@ -460,6 +454,7 @@ async fn https_private_ca_requires_a_trusted_root_and_the_correct_endpoint_ident
     ));
 }
 
+#[cfg(feature = "rustls")]
 #[tokio::test]
 async fn mutual_tls_presents_the_client_certificate_instead_of_a_token() {
     use heart_client::v2::ClientIdentity;
@@ -985,10 +980,14 @@ async fn dispatcher_times_out_renewal_at_the_last_confirmed_deadline() {
 }
 
 #[tokio::test]
-async fn dispatcher_waits_for_retry_after_and_exits_cleanly_on_denial() {
+async fn dispatcher_waits_for_retry_after_and_keeps_a_denied_subscription() {
     let mut server = Server::start().await;
     let (ready, _started) = mpsc::channel(1);
-    let dispatcher = ExternalDispatcher::new(server.client(), DispatchConfig::default())
+    let config = DispatchConfig {
+        access_denied_retry: Duration::from_millis(400),
+        ..DispatchConfig::default()
+    };
+    let dispatcher = ExternalDispatcher::new(server.client(), config)
         .unwrap()
         .register(
             scope(),
@@ -999,23 +998,24 @@ async fn dispatcher_waits_for_retry_after_and_exits_cleanly_on_denial() {
             },
         )
         .unwrap();
-    let running = tokio::spawn(dispatcher.run(pending()));
+    let (stop, stopping) = oneshot::channel::<()>();
+    let running = tokio::spawn(dispatcher.run(async move {
+        let _ = stopping.await;
+    }));
     server
         .next("/claim")
         .await
         .send(429, error("throttled"), "retry-after: 1\r\n");
     server.quiet_for(Duration::from_millis(750)).await;
+    // Heart does not grant the task type yet (a grant is being rolled out).
     server
         .next("/claim")
         .await
         .reply(403, error("scope_denied"));
-    assert!(matches!(
-        within(running).await.unwrap(),
-        Err(heart_client::v2::DispatchError::Subscription(
-            WorkerError::Rejected {
-                code: WorkerErrorCode::ScopeDenied,
-                ..
-            }
-        ))
-    ));
+    // The dispatcher keeps running and asks again after a pause.
+    server.quiet_for(Duration::from_millis(150)).await;
+    assert!(!running.is_finished());
+    server.next("/claim").await.reply(204, Value::Null);
+    stop.send(()).unwrap();
+    within(running).await.unwrap().unwrap();
 }
