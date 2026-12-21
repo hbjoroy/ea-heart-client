@@ -15,6 +15,33 @@ const JOBS_PATH: &str = "/api/v2/external-jobs";
 
 pub type JsonObject = Map<String, Value>;
 
+/// Latest bounded observation from an external job. It never drives transitions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JobProgress {
+    pub sequence: u16,
+    pub worker: Option<String>,
+    pub steps: Vec<ProgressStep>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProgressStep {
+    pub name: String,
+    pub status: StepStatus,
+    pub duration_ms: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepStatus {
+    Pending,
+    Running,
+    Succeeded,
+    Failed,
+    Skipped,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ClaimScope {
     pub namespace: String,
@@ -515,6 +542,35 @@ impl ExternalJobsClient {
             return Err(WorkerError::InvalidResponse);
         }
         Ok(Some(grant))
+    }
+
+    /// Replace this attempt's latest observation. Neither completes nor renews the lease.
+    /// A missing endpoint on an older server is not a handler failure.
+    pub async fn progress(
+        &self,
+        job_id: Uuid,
+        lease_token: LeaseToken,
+        progress: &JobProgress,
+    ) -> Result<(), WorkerError> {
+        #[derive(Serialize)]
+        struct Report<'a> {
+            lease_token: LeaseToken,
+            progress: &'a JobProgress,
+        }
+        let path = format!("/{job_id}/progress");
+        let response = self
+            .post_with_timeout(
+                &path,
+                None,
+                &Report {
+                    lease_token,
+                    progress,
+                },
+                Duration::from_secs(2),
+            )
+            .await?;
+        expect_ok(response).await?;
+        Ok(())
     }
 
     /// Extend a live grant.

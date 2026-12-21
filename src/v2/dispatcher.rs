@@ -102,6 +102,33 @@ pub struct JobContext {
     pub attempt: u32,
     pub scope: ClaimScope,
     pub lease_loss: LeaseLoss,
+    pub progress: ProgressReporter,
+}
+
+/// Attempt-bound reporter. Never expose the lease to application code.
+#[derive(Clone)]
+pub struct ProgressReporter {
+    client: ExternalJobsClient,
+    job_id: Uuid,
+    token: LeaseToken,
+}
+
+impl std::fmt::Debug for ProgressReporter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProgressReporter")
+            .field("job_id", &self.job_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ProgressReporter {
+    /// Use increasing sequences 1..=128. Include all steps in each snapshot.
+    /// Jobs should be able to continue even if observation fails.
+    pub async fn report(&self, progress: &super::JobProgress) -> Result<(), WorkerError> {
+        self.client
+            .progress(self.job_id, self.token, progress)
+            .await
+    }
 }
 
 /// A classified failure with a short, static diagnostic code.
@@ -392,6 +419,11 @@ async fn run_attempt(
         attempt,
         scope,
         lease_loss: LeaseLoss(receiver),
+        progress: ProgressReporter {
+            client: client.clone(),
+            job_id,
+            token: lease_token,
+        },
     };
     let mut renewal = std::pin::pin!(maintain_lease(&client, job_id, lease_token, window));
     let result = {

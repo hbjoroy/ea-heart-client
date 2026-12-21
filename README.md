@@ -1,5 +1,13 @@
 # ea-heart-client
 
+Inside a v2 handler, `ctx.progress.report(&snapshot).await` sends an optional
+`JobProgress` with the current lease. Send cumulative snapshots at step
+boundaries, increasing sequence from 1 to at most 128 per attempt. Use up
+to 32 ordered `ProgressStep` items with short labels (64 UTF-8 bytes) and
+optional durations in milliseconds. Avoid secrets and logs. Handle errors
+as lost observations, including 404 on older servers. Progress does not
+extend the lease. Return the definitive result through the handler as usual.
+
 Standalone Rust client library for the [Heart process engine](https://github.com/hbjoroy/heart) REST API.
 
 ## Features
