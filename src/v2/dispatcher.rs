@@ -164,6 +164,13 @@ pub trait ExternalHandler: Send + Sync + 'static {
     type Input: DeserializeOwned + Send;
     type Output: Serialize + Send;
 
+    /// Re-evaluated before each claim. Return false to make a non-blocking
+    /// claim with the usual empty-queue backoff, e.g. as a standby worker.
+    /// Never interrupts an in-flight claim or changes an existing grant.
+    fn long_poll_enabled(&self) -> bool {
+        true
+    }
+
     /// Reconcile effects by stable job ID on redelivery. The future can be cancelled
     /// on lease loss or after the shutdown grace period.
     async fn handle(
@@ -175,6 +182,8 @@ pub trait ExternalHandler: Send + Sync + 'static {
 
 #[async_trait::async_trait]
 trait ErasedHandler: Send + Sync {
+    fn long_poll_enabled(&self) -> bool;
+
     async fn handle(
         &self,
         input: JsonObject,
@@ -184,6 +193,10 @@ trait ErasedHandler: Send + Sync {
 
 #[async_trait::async_trait]
 impl<H: ExternalHandler> ErasedHandler for H {
+    fn long_poll_enabled(&self) -> bool {
+        ExternalHandler::long_poll_enabled(self)
+    }
+
     async fn handle(
         &self,
         input: JsonObject,
@@ -320,13 +333,18 @@ async fn poll_subscription(
                 next_poll = Instant::now();
             }
             _ = sleep_until(next_poll), if jobs.len() < subscription.capacity.get() => {
+                let wait = if subscription.handler.long_poll_enabled() {
+                    config.long_poll
+                } else {
+                    Duration::ZERO
+                };
                 let requested_at = Instant::now();
                 // An in-flight claim is never abandoned for activity: Heart may
                 // already have leased a job to it.
                 let response = tokio::select! {
                     biased;
                     _ = shutdown.changed() => break,
-                    response = client.claim_waiting(&subscription.scope, config.long_poll) => response,
+                    response = client.claim_waiting(&subscription.scope, wait) => response,
                 };
                 match response {
                     Ok(Some(grant)) => {
@@ -338,8 +356,7 @@ async fn poll_subscription(
                         jobs.spawn(run_job(client.clone(), config, subscription.handler.clone(), grant, requested_at, activity.clone()));
                     }
                     // Heart waited for us and nothing came: ask again right away.
-                    Ok(None) if !config.long_poll.is_zero()
-                        && requested_at.elapsed() >= config.long_poll / 2 =>
+                    Ok(None) if !wait.is_zero() && requested_at.elapsed() >= wait / 2 =>
                     {
                         backoff.reset();
                         next_poll = Instant::now();
