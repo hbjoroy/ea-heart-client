@@ -249,6 +249,13 @@ async fn typed_calls_match_wire_and_redact_payloads_and_credentials() {
         assert_eq!(grant.input["account_id"], INPUT);
         assert_eq!(grant.lease_token.as_uuid(), lease);
         assert!(!format!("{grant:?}").contains(INPUT));
+        let snapshot = serde_json::from_value(json!({"sequence":1,"worker":"test",
+            "steps":[{"name":"verify","status":"running"}]}))
+        .unwrap();
+        client
+            .progress(job, grant.lease_token, &snapshot)
+            .await
+            .unwrap();
         assert!(!format!("{:?}", grant.lease_token).contains(&lease.to_string()));
         assert_eq!(
             client
@@ -323,6 +330,13 @@ async fn typed_calls_match_wire_and_redact_payloads_and_credentials() {
         .next("/claim")
         .await
         .reply(200, grant(job, lease, 2000, 700));
+    let progress = server.next(&format!("/{job}/progress")).await;
+    assert_eq!(
+        progress.body(),
+        json!({"lease_token":lease,"progress":{"sequence":1,"worker":"test",
+        "steps":[{"name":"verify","status":"running","duration_ms":null}]}})
+    );
+    progress.reply(200, json!({}));
     let renew = format!("/{job}/renew");
     let request = server.next(&renew).await;
     assert_eq!(request.body(), json!({"lease_token":lease}));
