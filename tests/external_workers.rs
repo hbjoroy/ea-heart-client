@@ -597,6 +597,44 @@ async fn mutual_tls_presents_the_client_certificate_instead_of_a_token() {
 }
 
 #[tokio::test]
+async fn standby_switch_applies_to_the_next_claim() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct HandlerWithStandby(Arc<AtomicBool>);
+    #[async_trait::async_trait]
+    impl ExternalHandler for HandlerWithStandby {
+        type Input = Input;
+        type Output = Output;
+
+        fn long_poll_enabled(&self) -> bool {
+            self.0.load(Ordering::Relaxed)
+        }
+
+        async fn handle(&self, _: Input, _: JobContext) -> Result<Output, HandlerFailure> {
+            unreachable!()
+        }
+    }
+    let mut server = Server::start().await;
+    let live = Arc::new(AtomicBool::new(false));
+    let dispatcher = ExternalDispatcher::new(server.client(), DispatchConfig::default())
+        .unwrap()
+        .register(scope(), NonZeroUsize::MIN, HandlerWithStandby(live.clone()))
+        .unwrap();
+    let (stop, stopping) = oneshot::channel::<()>();
+    let running = tokio::spawn(dispatcher.run(async move {
+        let _ = stopping.await;
+    }));
+    let first = server.next("/claim").await;
+    assert!(!first.line.contains("wait_ms"));
+    live.store(true, Ordering::Relaxed);
+    first.reply(204, Value::Null);
+    let second = server.next("/claim").await;
+    assert!(second.line.contains("?wait_ms=20000 "));
+    second.reply(204, Value::Null);
+    stop.send(()).unwrap();
+    within(running).await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn dispatcher_reclaims_at_once_after_a_server_side_wait() {
     let mut server = Server::start().await;
     let config = DispatchConfig {

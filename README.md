@@ -164,6 +164,10 @@ async fn run(
 }
 ```
 
+A standby worker can override `ExternalHandler::long_poll_enabled` to return
+`false`. It still requests work with the normal idle backoff. Changes take
+effect before the next claim and leave active grants untouched.
+
 Each grant occupies one slot through its handler and receipt reconciliation.
 Heart may deliver the same job again. Use `JobContext::job_id` as a downstream
 idempotency key, scoped to the Heart installation when applicable. An attempt
