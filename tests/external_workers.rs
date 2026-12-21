@@ -597,6 +597,49 @@ async fn mutual_tls_presents_the_client_certificate_instead_of_a_token() {
 }
 
 #[tokio::test]
+async fn paused_subscription_does_not_claim_and_resumes() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Gated(Arc<AtomicBool>, Arc<tokio::sync::Notify>);
+    #[async_trait::async_trait]
+    impl ExternalHandler for Gated {
+        type Input = Input;
+        type Output = Output;
+
+        fn claim_enabled(&self) -> bool {
+            let enabled = self.0.load(Ordering::Relaxed);
+            self.1.notify_one();
+            enabled
+        }
+
+        async fn handle(&self, _: Input, _: JobContext) -> Result<Output, HandlerFailure> {
+            unreachable!()
+        }
+    }
+    let mut server = Server::start().await;
+    let open = Arc::new(AtomicBool::new(false));
+    let checked = Arc::new(tokio::sync::Notify::new());
+    let dispatcher = ExternalDispatcher::new(server.client(), DispatchConfig::default())
+        .unwrap()
+        .register(
+            scope(),
+            NonZeroUsize::MIN,
+            Gated(open.clone(), checked.clone()),
+        )
+        .unwrap();
+    let (stop, stopping) = oneshot::channel::<()>();
+    let running = tokio::spawn(dispatcher.run(async move {
+        let _ = stopping.await;
+    }));
+    within(checked.notified()).await;
+    within(checked.notified()).await;
+    assert!(server.requests.try_recv().is_err());
+    open.store(true, Ordering::Relaxed);
+    server.next("/claim").await.reply(204, Value::Null);
+    stop.send(()).unwrap();
+    within(running).await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn standby_switch_applies_to_the_next_claim() {
     use std::sync::atomic::{AtomicBool, Ordering};
     struct HandlerWithStandby(Arc<AtomicBool>);

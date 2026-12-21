@@ -164,6 +164,13 @@ pub trait ExternalHandler: Send + Sync + 'static {
     type Input: DeserializeOwned + Send;
     type Output: Serialize + Send;
 
+    /// Return false to pause new claims for this subscription. The dispatcher
+    /// rechecks with bounded backoff. In-flight claims and leases still finish.
+    /// Keep this check fast and non-blocking.
+    fn claim_enabled(&self) -> bool {
+        true
+    }
+
     /// Re-evaluated before each claim. Return false to make a non-blocking
     /// claim with the usual empty-queue backoff, e.g. as a standby worker.
     /// Never interrupts an in-flight claim or changes an existing grant.
@@ -182,6 +189,7 @@ pub trait ExternalHandler: Send + Sync + 'static {
 
 #[async_trait::async_trait]
 trait ErasedHandler: Send + Sync {
+    fn claim_enabled(&self) -> bool;
     fn long_poll_enabled(&self) -> bool;
 
     async fn handle(
@@ -193,6 +201,10 @@ trait ErasedHandler: Send + Sync {
 
 #[async_trait::async_trait]
 impl<H: ExternalHandler> ErasedHandler for H {
+    fn claim_enabled(&self) -> bool {
+        ExternalHandler::claim_enabled(self)
+    }
+
     fn long_poll_enabled(&self) -> bool {
         ExternalHandler::long_poll_enabled(self)
     }
@@ -333,6 +345,10 @@ async fn poll_subscription(
                 next_poll = Instant::now();
             }
             _ = sleep_until(next_poll), if jobs.len() < subscription.capacity.get() => {
+                if !subscription.handler.claim_enabled() {
+                    next_poll = after(backoff.next(None));
+                    continue;
+                }
                 let wait = if subscription.handler.long_poll_enabled() {
                     config.long_poll
                 } else {
